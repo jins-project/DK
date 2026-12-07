@@ -2016,7 +2016,7 @@ function memberCardEdit(m, i) {
         <select onchange="state.editFam.members[${i}].lunar=this.value==='1';updateAge(${i})">
           <option value="0" ${!m.lunar?'selected':''}>양력</option><option value="1" ${m.lunar?'selected':''}>음력</option></select>
       </div>
-      <input value="${esc(m.phone)}" type="tel" placeholder="연락처 010-0000-0000" oninput="state.editFam.members[${i}].phone=this.value">
+      <input value="${esc(m.phone)}" type="tel" inputmode="numeric" maxlength="13" placeholder="연락처 010-0000-0000" oninput="this.value=fmtPhone(this.value);state.editFam.members[${i}].phone=this.value">
       <div class="done"><button class="danger" onclick="removeMember(${i})">삭제</button><button class="primary" onclick="doneMember(${i})">✓ 완료</button></div>
     </div></div>`;
 }
@@ -2045,6 +2045,20 @@ function renderFamilyDetail() {
       <button class="primary" onclick="saveFamily()">💾 저장</button>
     </div>
     <p class="muted">※ 생년월일을 넣으면 오늘 기준 <b>만 나이</b>가 자동 표시됩니다. 음력 생일은 매년 양력 날짜로 바뀌어 달력·알림에 나옵니다.</p>`;
+}
+// 전화번호 자동 '-' 넣기: 01012345678 → 010-1234-5678, 0212345678 → 02-1234-5678
+function fmtPhone(v) {
+  const d = String(v || '').replace(/[^0-9]/g, '').slice(0, 11);
+  if (d.startsWith('02')) {   // 서울 지역번호
+    if (d.length <= 2) return d;
+    if (d.length <= 5) return d.slice(0,2) + '-' + d.slice(2);
+    if (d.length <= 9) return d.slice(0,2) + '-' + d.slice(2, d.length-4) + '-' + d.slice(-4);
+    return d.slice(0,2) + '-' + d.slice(2,6) + '-' + d.slice(6,10);
+  }
+  if (d.length <= 3) return d;
+  if (d.length <= 7) return d.slice(0,3) + '-' + d.slice(3);
+  if (d.length <= 10) return d.slice(0,3) + '-' + d.slice(3,6) + '-' + d.slice(6);   // 031-123-4567
+  return d.slice(0,3) + '-' + d.slice(3,7) + '-' + d.slice(7);                       // 010-1234-5678
 }
 function updateAge(i) { const el = document.getElementById('age-' + i); if (el) el.textContent = ageText(state.editFam.members[i]); }
 function editMember(i) { state.memEdit.add(state.editFam.members[i].id); renderFamilyDetail(); }
