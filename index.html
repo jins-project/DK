@@ -471,7 +471,7 @@ body.role-staff .family-only,body.role-admin .family-only{display:none !importan
 @media print{
   body{background:#fff}
   body > *:not(#printArea){display:none !important}
-  #printArea{display:block}
+  #printArea{display:block;margin:0 auto}   /* 프린터 여백 설정(없음·최소)이 달라도 가운데 정렬 */
   .p-title{text-align:center;font-size:17pt;font-weight:bold;margin:0 0 3mm}
   .p-sub{text-align:center;font-size:8pt;color:#555;margin-bottom:3mm}
   .p-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:repeat(3,55mm);gap:2mm}
@@ -1245,8 +1245,7 @@ const Cloud = {
   sync() {
     if (!CLOUD_ON || !window.FB) return;
     const need = neededSections();
-    need.forEach(sec => this.listen(sec));
-    Object.keys(this.subs).filter(sec => !need.includes(sec)).forEach(sec => this.unlisten(sec));
+    need.forEach(sec => this.listen(sec));   // 한 번 받은 자료는 로그아웃해도 연결을 유지 (연결을 자주 끊었다 붙이면 Firebase 오류가 날 수 있음)
   },
   unlisten(sec) {
     const u = this.subs[sec]; if (!u) return;
@@ -1274,7 +1273,7 @@ const Cloud = {
       const first = !this.got.has(sec);
       this.mark(sec, snap);
       if (this.booted && (before !== stable(byId(arr)) || first)) scheduleRender();   // 내용이 바뀌었을 때(또는 처음 받았을 때) 화면 갱신
-    }, e => this.fail(e));
+    }, e => this.fail(e, sec));
   },
   pending: new Set(),
   isPending(sec, id) { return this.pending.has(sec + '/' + id); },
@@ -1305,10 +1304,10 @@ const Cloud = {
       this.last[sec] = cur;
     });
     if (!ops.length && !news.length) { this.pushing = false; return; }
-    setCloudStatus('☁️ 저장 중…');
+    setCloudStatus('☁️ 저장 중…'); this.curSec = '';
     try {
       for (let i = 0; i < ops.length; i += 400) { const b = F.writeBatch(F.db); ops.slice(i, i + 400).forEach(f => f(b)); await b.commit(); }
-      for (const n of news) {   // 번호는 여러 기기가 동시에 저장해도 겹치지 않게 '트랜잭션'으로 하나씩
+      for (const n of news) { this.curSec = n.sec;   // 번호는 여러 기기가 동시에 저장해도 겹치지 않게 '트랜잭션'으로 하나씩
         const no = await F.runTransaction(F.db, async tx => {
           const cs = await tx.get(this.counterRef());
           const local = Math.max(0, ...Object.values(this.docOf[n.sec] || {}).filter(d => /^\d+$/.test(d)).map(Number));
@@ -1323,13 +1322,19 @@ const Cloud = {
       const t = new Date(); setCloudStatus('☁️ 저장됨 ' + pad(t.getHours()) + ':' + pad(t.getMinutes()));
     } catch (e) {
       console.error(e); this.last = {}; this.pending.clear(); setCloudStatus('⚠️ 저장 실패');
-      alert('Firebase 저장에 실패했습니다.\n(' + (e.code || e.message) + ')\nFirestore 규칙에 church_dk 경로가 있는지 확인해 주세요.');
+      alert('Firebase 저장에 실패했습니다.' + (this.curSec ? ' [' + this.curSec + ']' : '') + '\n(' + (e.code || e.message) + ')\n\n화면을 새로고침한 뒤 다시 해 보세요. 계속되면 이 메시지를 관리자에게 알려 주세요.');
     }
     this.pushing = false;
     if (this.again) { this.again = false; this.push(); }
   },
-  fail(e) {
-    console.error(e);
+  fail(e, sec) {
+    console.error(sec || 'settings', e);
+    if (this.booted) {   // 시작한 뒤에 난 오류: 어떤 자료에서 무슨 오류인지 알려 주고, 화면이 '불러오는 중'에 멈추지 않게
+      if (sec) { this.got.add(sec); delete this.subs[sec]; }
+      setCloudStatus('⚠️ 연결 오류');
+      alert('Firebase 연결 오류' + (sec ? ' (' + sec + ')' : '') + '\n' + (e && (e.code || e.message) || e) + '\n\n화면을 새로고침해 주세요. 계속되면 이 메시지를 관리자에게 알려 주세요.');
+      scheduleRender(); return;
+    }
     if (this.failed) return; this.failed = true;
     const msg = e && e.code === 'permission-denied' ? 'Firestore 규칙에 church_dk 경로 허용이 없습니다.' : 'Firebase 연결에 실패했습니다. (' + (e.code || e.message || e) + ')';
     document.getElementById('cloudMsg').innerHTML = '⚠️ ' + esc(msg) + '<br><button onclick="location.reload()" style="margin-top:10px">다시 시도</button>';
@@ -1536,7 +1541,11 @@ function render() {
   document.getElementById('appTitle').textContent = s.deptName || '청장년부';
   document.title = [s.churchName, s.deptName || '청장년부'].filter(Boolean).join(' ');
   const waitSec = { budget: SEC_STAFF, prayer: me() ? SEC_MEMBER : [] }[state.tab] || [];
-  const waiting = CLOUD_ON && Cloud.booted && waitSec.some(x => Cloud.subs[x] && !Cloud.got.has(x));
+  let waiting = CLOUD_ON && Cloud.booted && waitSec.some(x => Cloud.subs[x] && !Cloud.got.has(x));
+  if (waiting) {   // 8초가 지나도 안 오면 멈춰 있지 말고 그대로 보여 줌
+    Cloud.waitStart = Cloud.waitStart || Date.now();
+    if (Date.now() - Cloud.waitStart > 8000) waiting = false; else setTimeout(() => scheduleRender(), 1000);
+  } else Cloud.waitStart = 0;
   document.getElementById('tab-' + state.tab).classList.toggle('loading', waiting);
   if (waiting) return;   // 자료를 받는 중 (받으면 자동으로 다시 그림)
   ({ home:renderHome, month:renderMonth, year:renderYear, family:renderFamily, budget:renderBudget, prayer:renderPrayer, settings:renderSettings })[state.tab]();
@@ -1900,8 +1909,8 @@ function openPrintMonth() {
 }
 function setPage(dir) {
   // 용지 방향 지정 + 인쇄 영역 폭을 mm로 고정 (Edge에서 오른쪽이 잘리는 문제 방지)
-  document.getElementById('pageStyle').textContent = `@page{size:A4 ${dir};margin:8mm}`;
-  document.getElementById('printArea').style.width = dir === 'landscape' ? '279mm' : '192mm';
+  document.getElementById('pageStyle').textContent = `@page{size:A4 ${dir};margin:8mm 9mm}`;
+  document.getElementById('printArea').style.width = dir === 'landscape' ? '277mm' : '190mm';
 }
 
 // 그 날짜에 인쇄할 항목들 (옵션 반영)
