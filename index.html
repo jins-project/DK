@@ -304,6 +304,8 @@ main{padding:18px 22px 40px;max-width:1400px;margin:0 auto}
 /* 🔑 권한별 숨김 */
 body.role-family .staff-only,body.role-guest .staff-only,body.role-guest .member-only{display:none !important}
 body:not(.role-family) .family-only{display:none !important}
+.tab.loading > *{display:none !important}
+.tab.loading::before{content:'☁️ 자료를 불러오는 중입니다…';display:block;text-align:center;padding:60px 0;color:var(--sub,#6b7686)}
 body.role-family .fam-staff{display:none !important}
 body:not(.role-guest) .guest-only{display:none !important}
 /* 🏛 교회 CI 로고 (흰 바탕 상자) */
@@ -933,7 +935,7 @@ button:active{transform:scale(.97)}
     </div>
     <div class="card admin-only">
       <h2>💾 백업 · 복원</h2>
-      <p class="muted">데이터는 이 기기의 브라우저 안에 자동 저장됩니다. 브라우저 기록을 지우거나 다른 기기에서 쓰려면 <b>JSON 백업 파일</b>을 만들어 두세요.</p>
+      <p class="muted">데이터는 Firebase(온라인)에 저장되어 모든 기기에서 함께 봅니다. 실수로 지우거나 고쳤을 때를 대비해 <b>JSON 백업 파일</b>을 정기적으로 만들어 두세요.</p>
       <div class="btn-grid">
         <button class="primary" onclick="exportJSON()">⬇️ JSON 백업 저장</button>
         <button onclick="document.getElementById('importFile').click()">⬆️ 백업 불러오기</button>
@@ -1204,6 +1206,15 @@ const Store = {
                church_dk / data / meta / settings        (기본 설정)                                          */
 const ROOT = 'church_dk';
 const SECTIONS = ['accounts','events','families','ledger','notices','prayerTopics','prayers','intercessions','fees'];
+// 읽기 줄이기: 누구나 받는 자료 / 로그인하면 받는 자료 / 교역자·임원만 받는 자료
+const SEC_BASE   = ['accounts','events','families','notices','intercessions'];
+const SEC_MEMBER = ['prayerTopics','prayers'];
+const SEC_STAFF  = ['ledger','fees'];
+function neededSections() {
+  const m = me();
+  if (!m) return SEC_BASE;
+  return m.role === 'family' ? SEC_BASE.concat(SEC_MEMBER) : SECTIONS;
+}
 function stable(v) {   // 키 순서와 상관없이 같은 내용이면 같은 글자가 나오도록
   if (Array.isArray(v)) return '[' + v.map(stable).join(',') + ']';
   if (v && typeof v === 'object') return '{' + Object.keys(v).filter(k => v[k] !== undefined).sort().map(k => JSON.stringify(k) + ':' + stable(v[k])).join(',') + '}';
@@ -1213,7 +1224,7 @@ const byId = arr => [...(arr || [])].sort((a, b) => String(a.id).localeCompare(S
 function setCloudStatus(t) { const el = document.getElementById('saveInfo'); if (el) el.textContent = t; }
 const pad4 = n => String(n).padStart(4, '0');
 const Cloud = {
-  last: {}, docOf: {}, got: new Set(), serverOK: false, booted: false, timer: null, failed: false, pushing: false, again: false,
+  last: {}, docOf: {}, got: new Set(), subs: {}, serverOK: false, booted: false, timer: null, failed: false, pushing: false, again: false,
   ref(sec, id) { const F = window.FB; return F.doc(F.db, ROOT, 'data', sec, id); },
   settingsRef() { const F = window.FB; return F.doc(F.db, ROOT, 'data', 'meta', 'settings'); },
   counterRef() { const F = window.FB; return F.doc(F.db, ROOT, 'data', 'meta', 'counters'); },   // 종류별 마지막 번호
@@ -1227,7 +1238,29 @@ const Cloud = {
       this.mark('settings', snap);
       if (this.booted && before !== stable(data.settings)) scheduleRender();
     }, e => this.fail(e));
-    SECTIONS.forEach(sec => F.onSnapshot(F.collection(F.db, ROOT, 'data', sec), opt, snap => {
+    SEC_BASE.forEach(sec => this.listen(sec));
+    setTimeout(() => { if (!this.booted && !this.failed) { this.booted = true; hideLoading(); boot(); toast('⚠️ 오프라인 — 기기에 저장된 자료로 시작합니다'); setCloudStatus('⚠️ 오프라인'); } }, 12000);
+  },
+  // 로그인 상태에 맞춰 필요한 자료만 받기 (필요 없어진 자료는 연결을 끊고 화면에서도 지움)
+  sync() {
+    if (!CLOUD_ON || !window.FB) return;
+    const need = neededSections();
+    need.forEach(sec => this.listen(sec));
+    Object.keys(this.subs).filter(sec => !need.includes(sec)).forEach(sec => this.unlisten(sec));
+  },
+  unlisten(sec) {
+    const u = this.subs[sec]; if (!u) return;
+    try { u(); } catch(e) {}
+    delete this.subs[sec]; this.got.delete(sec);
+    delete this.last[sec]; delete this.docOf[sec];
+    [...this.pending].filter(k => k.startsWith(sec + '/')).forEach(k => this.pending.delete(k));
+    data[sec] = [];
+  },
+  listen(sec) {
+    if (this.subs[sec]) return;
+    const F = window.FB, opt = { includeMetadataChanges: true };
+    this.subs[sec] = F.onSnapshot(F.collection(F.db, ROOT, 'data', sec), opt, snap => {
+      if (!this.subs[sec]) return;   // 이미 연결을 끊은 자료
       const arr = [], m = {}, dm = {};
       snap.forEach(d => {
         const v = d.data(); v.id = v.id || d.id;
@@ -1238,10 +1271,10 @@ const Cloud = {
       // 아직 번호를 받는 중인 새 항목은 화면에서 사라지지 않게 유지
       (data[sec] || []).forEach(it => { if (!dm[it.id] && this.isPending(sec, it.id)) { arr.push(it); } });
       data[sec] = arr; this.last[sec] = m; this.docOf[sec] = dm;
+      const first = !this.got.has(sec);
       this.mark(sec, snap);
-      if (this.booted && before !== stable(byId(arr))) scheduleRender();   // 내용이 바뀌었을 때만 화면 갱신
-    }, e => this.fail(e)));
-    setTimeout(() => { if (!this.booted && !this.failed) { this.booted = true; hideLoading(); boot(); toast('⚠️ 오프라인 — 기기에 저장된 자료로 시작합니다'); setCloudStatus('⚠️ 오프라인'); } }, 12000);
+      if (this.booted && (before !== stable(byId(arr)) || first)) scheduleRender();   // 내용이 바뀌었을 때(또는 처음 받았을 때) 화면 갱신
+    }, e => this.fail(e));
   },
   pending: new Set(),
   isPending(sec, id) { return this.pending.has(sec + '/' + id); },
@@ -1249,7 +1282,7 @@ const Cloud = {
     this.got.add(sec);
     if (sec === 'accounts' && !snap.metadata.fromCache) this.serverOK = true;
     if (!snap.metadata.fromCache && !snap.metadata.hasPendingWrites && !this.pushing) setCloudStatus('☁️ 실시간 연결됨');
-    if (!this.booted && this.serverOK && this.got.size === SECTIONS.length + 1) { this.booted = true; hideLoading(); boot(); }
+    if (!this.booted && this.serverOK && this.got.has('settings') && SEC_BASE.every(x => this.got.has(x))) { this.booted = true; hideLoading(); boot(); }
   },
   schedulePush() { clearTimeout(this.timer); this.timer = setTimeout(() => this.push(), 250); },
   async push() {
@@ -1259,7 +1292,7 @@ const Cloud = {
     const F = window.FB, ops = [], news = [], clean = o => JSON.parse(JSON.stringify(o));
     const sj = stable(data.settings);
     if (sj !== this.last.settings) { const v = clean(data.settings); ops.push(b => b.set(this.settingsRef(), v)); this.last.settings = sj; }
-    SECTIONS.forEach(sec => {
+    SECTIONS.filter(sec => this.got.has(sec)).forEach(sec => {   // 받아 온 자료만 저장 (안 받은 자료를 지우지 않도록)
       const cur = {}, items = {}, last = this.last[sec] || {}, dm = this.docOf[sec] || (this.docOf[sec] = {});
       (data[sec] || []).forEach(it => { if (!it.id) it.id = uid(); cur[it.id] = stable(it); items[it.id] = it; });
       Object.keys(cur).forEach(id => {
@@ -1502,6 +1535,10 @@ function render() {
   // 화면 맨 위에는 부서 이름만 (교회 이름은 CI 로고로 표시)
   document.getElementById('appTitle').textContent = s.deptName || '청장년부';
   document.title = [s.churchName, s.deptName || '청장년부'].filter(Boolean).join(' ');
+  const waitSec = { budget: SEC_STAFF, prayer: me() ? SEC_MEMBER : [] }[state.tab] || [];
+  const waiting = CLOUD_ON && Cloud.booted && waitSec.some(x => Cloud.subs[x] && !Cloud.got.has(x));
+  document.getElementById('tab-' + state.tab).classList.toggle('loading', waiting);
+  if (waiting) return;   // 자료를 받는 중 (받으면 자동으로 다시 그림)
   ({ home:renderHome, month:renderMonth, year:renderYear, family:renderFamily, budget:renderBudget, prayer:renderPrayer, settings:renderSettings })[state.tab]();
   requestAnimationFrame(moveGlider);
   buildBrand();
@@ -3000,7 +3037,7 @@ function closeLogin() { PENDING = null; document.getElementById('login').classLi
 document.getElementById('login').addEventListener('click', e => { if (e.target.id === 'login') closeLogin(); });
 // 로그인 안 한 상태(손님): 공지·일정·생일·중보 기도 보기
 function enterGuest() {
-  ME = null; clearCaches();
+  ME = null; clearCaches(); Cloud.sync();
   document.body.className = 'role-guest';
   document.getElementById('userBox').innerHTML = `<button class="login-btn" onclick="showLogin()">🔑 로그인</button>`;
   render();
@@ -3037,7 +3074,7 @@ function enterApp() {
     (document.getElementById('lgKeep').checked ? localStorage : sessionStorage).setItem(SKEY, ME);
   }
   const a = me(); if (!a) return enterGuest();
-  clearCaches();
+  clearCaches(); Cloud.sync();
   const t = new Date(); a.lastLogin = ymd(t) + ' ' + pad(t.getHours()) + ':' + pad(t.getMinutes()); Store.save(data);
   document.getElementById('login').classList.remove('on');
   document.body.className = a.role === 'family' ? 'role-family' : a.role === 'admin' ? 'role-admin' : 'role-staff';
