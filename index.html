@@ -7,7 +7,26 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>대광교회 청장년부</title>
-<style id="pageStyle">@page{size:A4 landscape;margin:8mm}</style>
+<style id="pageStyle">@page{size:A4 landscape;margin:8mm}
+/* 📅 일정 보기 화면: 주요 내용을 크고 진하게 */
+.ev-view{margin:4px 0 6px}
+.evv-head{border-left:6px solid #3b5bdb;background:#f5f8ff;border-radius:14px;padding:14px 16px 14px 14px;margin-bottom:12px}
+.evv-cat{display:inline-block;color:#fff;font-size:12.5px;font-weight:bold;border-radius:999px;padding:2px 10px;margin-bottom:6px}
+.evv-title{font-size:22px;font-weight:800;color:#111827;line-height:1.35;word-break:keep-all}
+.evv-when{margin-top:6px;font-size:16px;font-weight:700;color:#1f3a68}
+.evv-row{display:flex;align-items:flex-start;gap:8px;padding:10px 4px;border-bottom:1px solid #e8edf4;font-size:16px}
+.evv-ic{width:22px;text-align:center}
+.evv-lb{width:44px;color:#5b6475;font-weight:600;flex:none}
+.evv-val{flex:1;color:#111827;font-weight:700;word-break:break-all}
+.evv-memo{margin-top:12px;background:#fffbea;border:1px solid #f5e1a4;border-radius:14px;padding:12px 14px}
+.evv-mlb{font-size:13.5px;font-weight:700;color:#8a6d0b;margin-bottom:6px}
+.evv-mtx{font-size:16.5px;line-height:1.7;color:#111827;font-weight:500;white-space:pre-wrap;word-break:break-all}
+/* 입력칸 글자도 진하게 */
+#evForm input,#evForm select,#evForm textarea{color:#111827;font-weight:500}
+#evForm textarea{min-height:120px;line-height:1.6;resize:vertical}
+#evForm input:disabled,#evForm textarea:disabled,#evForm select:disabled{color:#111827;-webkit-text-fill-color:#111827;opacity:1}
+@media (max-width:700px){ .evv-title{font-size:21px} .evv-mtx{font-size:17px} }
+</style>
 <style>
 /* =========================================================
    1. 기본 색상과 글꼴 (여기 값을 바꾸면 전체 색이 바뀝니다)
@@ -960,7 +979,8 @@ button:active{transform:scale(.97)}
   <div class="modal">
     <h3 id="evTitle">일정 추가</h3>
     <div class="day-info" id="evDayInfo" style="display:none"></div>
-    <div class="form">
+    <div id="evView" class="ev-view" style="display:none"></div>
+    <div class="form" id="evForm">
       <label>제목 *</label><input id="evName" placeholder="예) 청장년부 수련회">
       <label>시작일 *</label><input id="evStart" type="date">
       <label>종료일</label><input id="evEnd" type="date" title="하루 일정이면 비워두세요">
@@ -968,14 +988,15 @@ button:active{transform:scale(.97)}
       <label>분류</label><select id="evCat"></select>
       <label>장소</label><input id="evPlace" placeholder="예) 본당, 교육관 2층">
       <label>담당</label><input id="evOwner" placeholder="예) 홍길동 집사">
-      <label>메모</label><textarea id="evMemo" rows="3"></textarea>
+      <label>메모</label><textarea id="evMemo" rows="5" placeholder="안내 내용을 자세히 적어 주세요"></textarea>
     </div>
     <div class="day-info" id="evBudget" style="display:none;margin:12px 0 0"></div>
     <div class="btns">
       <button class="danger" id="evDel" onclick="deleteEvent()">삭제</button>
       <span class="sp"></span>
-      <button onclick="closeModal()">취소</button>
-      <button class="primary" onclick="saveEvent()">저장</button>
+      <button onclick="closeModal()" id="evCancel">취소</button>
+      <button class="primary" id="evEditBtn" onclick="editEventForm()" style="display:none">✏️ 수정</button>
+      <button class="primary" id="evSaveBtn" onclick="saveEvent()">저장</button>
     </div>
   </div>
 </div>
@@ -1864,14 +1885,49 @@ function openEvent(id, date) {
     bb.innerHTML = `💰 <b>행사 결산</b> · 수입 <span class="c-in">${won(inc)}</span> · 지출 <span class="c-out">${won(out)}</span> · 차액 <b>${won(inc-out)}</b>`;
     bb.style.display = '';
   } else bb.style.display = 'none';
-  // 가족 계정은 보기만
+  // 이미 있는 일정은 '보기 화면'으로 크게 보여 주고, 교역자·임원은 ✏️ 수정으로 고침
   const ro = !isStaff();
-  document.querySelectorAll('#evModal .form input,#evModal .form select,#evModal .form textarea').forEach(x => x.disabled = ro);
-  document.querySelector('#evModal .btns .primary').style.display = ro ? 'none' : '';
-  if (ro) { document.getElementById('evTitle').textContent = '일정 보기'; document.getElementById('evDel').style.display = 'none'; bb.style.display = 'none'; }
+  if (!ro) bb.style.display = led.length ? '' : 'none'; else bb.style.display = 'none';
+  if (e) showEventView(e, ro); else showEventForm();
   document.getElementById('evModal').classList.add('on');
-  if (!isMobile() && !ro) setTimeout(() => document.getElementById('evName').focus(), 50);
+  if (!e && !isMobile()) setTimeout(() => document.getElementById('evName').focus(), 50);
 }
+function evWhen(e) {
+  const ap = t => { if (!t) return ''; const [h, m] = t.split(':').map(Number); return (h < 12 ? '오전 ' : '오후 ') + ((h % 12) || 12) + ':' + pad(m); };
+  const dd = d => { const x = new Date(d + 'T00:00:00'); return `${x.getFullYear()}년 ${x.getMonth() + 1}월 ${x.getDate()}일 (${WD[x.getDay()]})`; };
+  return dd(e.start) + (e.end && e.end !== e.start ? ' ~ ' + dd(e.end) : '') + (e.time ? ' · ' + ap(e.time) : '');
+}
+function showEventView(e, ro) {
+  const c = CATS[e.cat] || CATS.etc;
+  const row = (ic, label, val) => val ? `<div class="evv-row"><span class="evv-ic">${ic}</span><span class="evv-lb">${label}</span><span class="evv-val">${esc(val)}</span></div>` : '';
+  document.getElementById('evTitle').textContent = '일정 보기';
+  document.getElementById('evView').innerHTML = `
+    <div class="evv-head" style="border-left-color:${c.color}">
+      <span class="evv-cat" style="background:${c.color}">${esc(c.name)}</span>
+      <div class="evv-title">${esc(e.title)}</div>
+      <div class="evv-when">📅 ${esc(evWhen(e))}</div>
+    </div>
+    ${row('📍', '장소', e.place)}${row('🙋', '담당', e.owner)}
+    ${e.memo ? `<div class="evv-memo"><div class="evv-mlb">📝 안내 · 메모</div><div class="evv-mtx">${esc(e.memo)}</div></div>` : ''}`;
+  document.getElementById('evView').style.display = '';
+  document.getElementById('evForm').style.display = 'none';
+  document.getElementById('evDel').style.display = 'none';
+  document.getElementById('evSaveBtn').style.display = 'none';
+  document.getElementById('evEditBtn').style.display = ro ? 'none' : '';
+  document.getElementById('evCancel').textContent = '닫기';
+}
+function showEventForm() {
+  const isNew = !state.editEv;
+  document.getElementById('evTitle').textContent = isNew ? '일정 추가' : '일정 수정';
+  document.getElementById('evView').style.display = 'none';
+  document.getElementById('evForm').style.display = '';
+  document.querySelectorAll('#evForm input,#evForm select,#evForm textarea').forEach(x => x.disabled = false);
+  document.getElementById('evDel').style.display = isNew ? 'none' : '';
+  document.getElementById('evSaveBtn').style.display = '';
+  document.getElementById('evEditBtn').style.display = 'none';
+  document.getElementById('evCancel').textContent = '취소';
+}
+function editEventForm() { if (!isStaff()) return; showEventForm(); if (!isMobile()) setTimeout(() => document.getElementById('evName').focus(), 50); }
 function closeModal() { document.querySelectorAll('.modal-bg').forEach(x => x.classList.remove('on')); }
 function saveEvent() {
   if (!isStaff()) return;
