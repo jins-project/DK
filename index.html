@@ -26,6 +26,11 @@
 #evForm textarea{min-height:120px;line-height:1.6;resize:vertical}
 #evForm input:disabled,#evForm textarea:disabled,#evForm select:disabled{color:#111827;-webkit-text-fill-color:#111827;opacity:1}
 @media (max-width:700px){ .evv-title{font-size:21px} .evv-mtx{font-size:17px} }
+
+.pr-read{background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;font-size:15px;line-height:1.65;color:#111827;white-space:pre-wrap;word-break:break-all;min-height:44px}
+.pr-read.none{color:#9aa3b2;font-size:14px}
+.pr-card.mine{border:2px solid #4c6ef5;box-shadow:0 0 0 3px rgba(76,110,245,.12)}
+.badge.b-mine{background:#4c6ef5;color:#fff}
 </style>
 <style>
 /* =========================================================
@@ -2885,7 +2890,8 @@ function renderTopicList() {
     if (!isStaff()) { const ok = filled(prayerOf(t.id, me().familyId));
       return `<div class="tp-row ${t.id===state.topicId?'on':''}" onclick="state.topicId='${t.id}';renderTopicList();renderTopicDetail()">
         <div class="row"><b>${esc(t.title)}</b><span class="badge ${t.open?'b-open':'b-closed'}">${t.open?'진행':'마감'}</span></div>
-        <div class="row muted"><span>${md(t.date)}</span><span style="color:${ok?'var(--green)':'#e8590c'}">${ok ? '✅ 입력함' : '✏️ 미입력'}</span></div></div>`; }
+        <div class="row muted"><span>${md(t.date)} · 전체 ${st.done.length}/${st.total}</span><span style="color:${ok?'var(--green)':'#e8590c'}">${ok ? '✅ 우리 가정 입력' : '✏️ 우리 가정 미입력'}</span></div>
+        <div class="prog"><i style="width:${pct}%"></i></div></div>`; }
     return `<div class="tp-row ${t.id===state.topicId?'on':''}" onclick="state.topicId='${t.id}';renderTopicList();renderTopicDetail()">
       <div class="row"><b>${esc(t.title)}</b><span class="badge ${t.open?'b-open':'b-closed'}">${t.open?'진행':'마감'}</span></div>
       <div class="row muted"><span>${md(t.date)}</span><span>입력 ${st.done.length}/${st.total}</span></div>
@@ -2900,14 +2906,17 @@ function renderTopicDetail() {
     <h2>🙏 ${esc(t.title)} <span class="badge ${t.open?'b-open':'b-closed'}">${t.open?'진행 중':'마감'}</span>
       <span class="right staff-only" style="width:auto"><button onclick="openTopic('${t.id}')">✏️ 주제 수정</button></span></h2>
     ${t.desc ? `<p class="muted" style="margin-top:-4px;white-space:pre-wrap">${esc(t.desc)}</p>` : ''}
-    <div class="pr-status staff-only" id="prStatus"></div>
+    <div class="pr-status" id="prStatus"></div>
     <div class="pr-grid">${visibleFams().map(f => {
-      const p = prayerOf(t.id, f.id) || {};
-      return `<div class="pr-card ${filled(p)?'':'empty-card'}" id="pc-${f.id}">
-        <h4>${esc(f.name)} <span class="badge b-miss" style="${filled(p)?'display:none':''}">미입력</span></h4>
+      const p = prayerOf(t.id, f.id) || {}, mine = f.id === me()?.familyId, edit = canEditPrayerOf(f.id) && t.open;
+      const box = (k, ph) => edit
+        ? `<textarea data-f="${f.id}" data-k="${k}" placeholder="${ph}">${esc(p[k]||'')}</textarea>`
+        : `<div class="pr-read ${p[k] ? '' : 'none'}">${p[k] ? esc(p[k]) : '아직 입력하지 않았어요'}</div>`;
+      return `<div class="pr-card ${filled(p)?'':'empty-card'} ${mine && !isStaff() ? 'mine' : ''}" id="pc-${f.id}">
+        <h4>${esc(f.name)}${mine && !isStaff() ? ' <span class="badge b-mine">우리 가정</span>' : ''} <span class="badge b-miss" style="${filled(p)?'display:none':''}">미입력</span></h4>
         <div class="mem">${(f.members||[]).map(m => esc(m.name)).join(', ')}</div>
-        <label>💬 의견</label><textarea data-f="${f.id}" data-k="opinion" placeholder="나눔·의견을 적어 주세요" ${t.open?'':'readonly'}>${esc(p.opinion||'')}</textarea>
-        <label>🙏 기도제목</label><textarea data-f="${f.id}" data-k="prayer" placeholder="기도제목을 적어 주세요" ${t.open?'':'readonly'}>${esc(p.prayer||'')}</textarea>
+        <label>💬 의견</label>${box('opinion', '나눔·의견을 적어 주세요')}
+        <label>🙏 기도제목</label>${box('prayer', '기도제목을 적어 주세요')}
         <div class="upd" id="upd-${f.id}">${p.updated ? '저장 ' + p.updated.replace('T',' ').slice(0,16) : ''}</div></div>`;
     }).join('')}</div>`;
   el.querySelectorAll('textarea').forEach(ta => {
@@ -2928,6 +2937,7 @@ function renderPrayerStatus(t) {
 }
 let prTimer = null;
 function savePrayerInput(tid, fid, key, val) {   // 입력하는 대로 자동 저장 (0.6초 후)
+  if (!canEditPrayerOf(fid)) return;   // 다른 가정 기도는 보기만
   let p = prayerOf(tid, fid);
   if (!p) { p = { id: tid + '_' + fid, topicId: tid, familyId: fid, opinion:'', prayer:'' }; data.prayers.push(p); }   // 주제+가족으로 고정 id
   p[key] = val;
@@ -2937,9 +2947,8 @@ function savePrayerInput(tid, fid, key, val) {   // 입력하는 대로 자동 �
 }
 function renderPrayerFamily() {
   const sel = document.getElementById('prFamSel'), fams = visibleFams();
-  if (!isStaff()) state.prFam = me().familyId;
-  sel.disabled = !isStaff();
-  if (!state.prFam && fams.length) state.prFam = fams[0].id;
+  sel.disabled = false;   // 로그인하면 다른 가정 기도제목도 볼 수 있음
+  if ((!state.prFam || !fams.some(f => f.id === state.prFam)) && fams.length) state.prFam = fams[0].id;
   sel.innerHTML = fams.map(f => `<option value="${f.id}">${esc(f.name)}</option>`).join('');
   sel.value = state.prFam;
   const f = data.families.find(x => x.id === state.prFam), el = document.getElementById('prFamTimeline');
@@ -3088,7 +3097,13 @@ function me() { return ME && data.accounts.find(a => a.id === ME) || null; }
 function isStaff() { const m = me(); return !!m && m.role !== 'family'; }
 function canSeeMoney() { const m = me(); return !!m && (m.role === 'officer' || m.role === 'admin'); }
 function isAdmin() { const m = me(); return !!m && m.role === 'admin'; }
-function visibleFams() { return isStaff() ? famsSorted() : data.families.filter(f => f.id === me()?.familyId); }
+// 로그인하면 모든 가정의 기도를 함께 봄 (가족 계정은 우리 가정을 맨 앞에)
+function visibleFams() {
+  const all = famsSorted(), my = me()?.familyId;
+  if (!me()) return [];
+  return isStaff() ? all : all.filter(f => f.id === my).concat(all.filter(f => f.id !== my));
+}
+const canEditPrayerOf = fid => isStaff() || fid === me()?.familyId;
 function accName(a) { return a.role === 'family' ? famName(a.familyId) : (a.name || a.code); }
 
 // 계정이 하나도 없으면 관리자 계정(admin / admin)을 자동으로 만듦
